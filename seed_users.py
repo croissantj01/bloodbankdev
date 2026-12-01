@@ -2,19 +2,22 @@
 """
 Sample data
 
-    python seed_data.py            # add sample data
-    python seed_data.py --reset    # remove the old sample data, then add it again
-    python seed_data.py --no-bulk  # only the ~12 featured donors (no background pool)
+    python seed_users.py            # add sample data
+    python seed_users.py --reset    # remove the old sample data, then add it again
+    python seed_users.py --no-bulk  # only the ~12 featured donors (no background pool)
 
 Everything it creates is easy to recognise and remove:
-  * every sample account uses an @example.com email
-  * --reset deletes only those accounts and the sample events, rewards and
-    announcements listed below. Your own accounts and data are never touched.
+  * every sample account uses an @example.com email (a reserved domain, so a
+    login code is never emailed to a real person)
+  * --reset deletes only those accounts (and the older @gmail.com sample
+    accounts), the sample events, rewards and announcements listed below, and
+    the low stock alert history. Your own accounts and data are never touched.
 
-All sample accounts share one password:  Password123!
+All sample accounts share one password:  Password123
 """
 
 import argparse
+import math
 import random
 import sys
 from collections import defaultdict
@@ -22,9 +25,11 @@ from datetime import date, datetime, timedelta
 
 import bcrypt
 
-from database import DB_PATH, _make_slots, get_db_connection, init_db
+from database import (DB_PATH, DONATION_INTERVAL_DAYS, _make_slots, get_db_connection, init_db,
+                      refresh_stock_alerts)
 
-SAMPLE_DOMAIN = "@gmail.com"
+SAMPLE_DOMAIN = "@example.com"
+OLD_SAMPLE_DOMAIN = "@gmail.com"                  # used by earlier versions of this script
 SAMPLE_PASSWORD = "Password123"
 TODAY = date.today()
 FMT = "%Y-%m-%d %H:%M:%S"
@@ -89,9 +94,15 @@ STAFF = [
 
 NEW_DONOR_EMAIL = "newdonor" + SAMPLE_DOMAIN       # logged in but NOT registered as a donor
 
-# Stock the dashboard should show (app threshold: <=10 Critical, 11-19 Low, 20+ Sufficient)
+# Stock the dashboard should show today (app threshold: <=10 Critical, 11-19 Low, 20+ Sufficient)
 STOCK_TARGET = {"O+": 22, "A+": 20, "B+": 14, "A-": 11, "O-": 7, "B-": 4, "AB+": 3, "AB-": 1}
 LAPSED_DONORS = 14                                  # eligible again, with upcoming bookings
+
+# Stock history: a year of daily ups and downs leading up to STOCK_TARGET
+HISTORY_DAYS = 400                                  # covers the oldest featured donation
+GLIDE_DAYS = 14                                     # last two weeks ease into STOCK_TARGET
+BASE_STOCK = {"O+": 30, "A+": 27, "B+": 24, "A-": 17, "O-": 16, "B-": 13, "AB+": 12, "AB-": 9}
+USE_PER_DAY = {t: n / 42 for t, n in BASE_STOCK.items()}   # units hospitals use per day (some expire)
 
 # title, days from today (negative = past), start, end, place, address, notes
 EVENTS = [
@@ -133,7 +144,7 @@ CLAIMS = [
 
 # title, category, message, days ago
 ANNOUNCEMENTS = [
-    ("Critical Shortage: Blood Types AB+ and AB-", "Emergency",
+    ("Critical Shortage: Blood Types AB+ and AB-", "Urgent Notice",
      "Stock of AB+ and AB- is critically low. If you are one of these types, please visit the "
      "Main Donation Centre or book an appointment as soon as you can.", 1),
     ("Komtar Community Blood Drive This Week", "Event",
@@ -141,18 +152,18 @@ ANNOUNCEMENTS = [
      "to skip the queue.", 3),
     ("Gurney Plaza Donation Day", "Event",
      "Donate at Gurney Plaza and receive a free parking voucher. Open 11:00 AM to 7:00 PM.", 6),
-    ("Before You Donate: A Quick Checklist", "Health Tips",
+    ("Before You Donate: A Quick Checklist", "Blood Donation",
      "Eat a healthy meal, drink plenty of water and bring your IC. Avoid fatty food and get a "
      "good night's sleep before your appointment.", 9),
     ("Main Centre Now Open Longer", "General",
      "The Main Donation Centre is now open from 8:00 AM to 5:00 PM every day, with appointments "
      "and walk-ins welcome.", 14),
-    ("After Your Donation: Aftercare Tips", "Health Tips",
+    ("After Your Donation: Aftercare Tips", "Blood Donation",
      "Rest for 10 to 15 minutes, keep drinking fluids and avoid heavy exercise for the rest of the day.", 21),
     ("New Rewards Are Here", "General",
      "Every donation earns 100 points. Visit the Rewards page to see new items, including mobile "
      "top-ups and health screening vouchers.", 28),
-    ("Thank You, Penang Donors!", "News",
+    ("Thank You, Penang Donors!", "General",
      "Thanks to your generosity we collected over 100 units last month. Every donation can save "
      "up to three lives.", 40),
 ]
@@ -184,8 +195,21 @@ AREAS = ["George Town", "Bayan Lepas", "Air Itam", "Jelutong", "Gelugor", "Bukit
 # ------------------------------------------------------------------
 # reset
 # ------------------------------------------------------------------
+def _old_sample_ids(conn):
+    """Accounts made by the older @gmail.com version of this script. They all
+    share one password hash (one hash per run), so a real Gmail user is never matched."""
+    ref = conn.execute("SELECT hashed_password FROM users WHERE email = ?",
+                       ("bloodbank.zainab" + OLD_SAMPLE_DOMAIN,)).fetchone()
+    if not ref or not bcrypt.checkpw(SAMPLE_PASSWORD.encode("utf-8"), ref[0].encode("utf-8")):
+        return []
+    return [r[0] for r in conn.execute(
+        "SELECT id FROM users WHERE email LIKE ? AND hashed_password = ?",
+        ("%" + OLD_SAMPLE_DOMAIN, ref[0]))]
+
+
 def reset(conn):
     ids = [r[0] for r in conn.execute("SELECT id FROM users WHERE email LIKE ?", ("%" + SAMPLE_DOMAIN,))]
+    ids += _old_sample_ids(conn)
     reward_names = [r[0] for r in REWARDS]
     q_rw = ",".join("?" * len(reward_names))
 
@@ -203,6 +227,7 @@ def reset(conn):
         conn.execute("DELETE FROM events WHERE title = ?", (title,))
     for title, *_ in ANNOUNCEMENTS:
         conn.execute("DELETE FROM announcements WHERE title = ?", (title,))
+    conn.execute("DELETE FROM stock_alerts")      # rebuilt from the new sample history
     print("Old sample data removed.")
 
 
@@ -249,16 +274,21 @@ def seed(conn, bulk=True):
     def add_donation(donor_id, blood, days_ago):
         d = day(days_ago)
         expiry = d + timedelta(days=35)
+        changed = None                     # when the unit left stock
         if days_ago <= 35:
             status = "Available"
+        elif (days_ago // 7) % 3:
+            status = "Used"
+            changed = stamp(d + timedelta(days=rng.randint(3, 30)), rng.randint(9, 17), rng.choice([0, 30]))
         else:
-            status = "Used" if (days_ago // 7) % 3 else "Expired"
+            status = "Expired"
+            changed = (expiry + timedelta(days=1)).isoformat() + " 00:00:00"
         conn.execute(
             """INSERT INTO donations (donor_id, collection_date, expiry_date, blood_group,
-                                      volume_blood, status)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+                                      volume_blood, status, status_changed_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (donor_id, stamp(d, rng.randint(8, 16), rng.choice([0, 15, 30, 45])),
-             expiry.isoformat(), blood, 450.0, status))
+             expiry.isoformat(), blood, 450.0, status, changed))
         stats["donations"] += 1
 
     # ---- 1. staff and the unregistered donor ----------------------
@@ -269,28 +299,37 @@ def seed(conn, bulk=True):
 
     # ---- 2. featured donors ---------------------------------------
     donor_ids, user_ids, blood_of = {}, {}, {}
-    recent_by_type = defaultdict(int)
+    featured_days = defaultdict(list)      # days ago -> [(donor_id, blood)]
     for (name, prefix, blood, gender, dob, ic, phone, emergency, kg, cm, addr, donations) in FEATURED_DONORS:
-        uid = add_user(name, prefix + SAMPLE_DOMAIN, "donor", phone, None, "Active", rng.randint(200, 700))
+        first = max(donations) if donations else 0
+        uid = add_user(name, prefix + SAMPLE_DOMAIN, "donor", phone, None, "Active",
+                       max(first + rng.randint(10, 60), rng.randint(200, 700)))
         did = add_donor(uid, name, ic, blood, dob, addr, gender, emergency, kg, cm)
         user_ids[prefix], donor_ids[prefix], blood_of[prefix] = uid, did, blood
         for days_ago in donations:
-            add_donation(did, blood, days_ago)
-            if days_ago <= 35:
-                recent_by_type[blood] += 1
+            if bulk:
+                featured_days[days_ago].append((did, blood))
+            else:
+                add_donation(did, blood, days_ago)
 
-    # ---- 3. background donors (fill the stock + bookings) ---------
+    # ---- 3. stock history -------------------------------------------
+    # Replays HISTORY_DAYS one day at a time: hospitals use units (oldest first),
+    # units expire after 35 days, and donations top each blood type back up to
+    # that day's level. Levels drift and dip now and then, so the stock reports
+    # and low stock alerts have real ups and downs, and they end exactly at
+    # STOCK_TARGET today.
     bulk_donors = []                       # (donor_id, lapsed?)
+    used_by_day = defaultdict(list)        # (blood, days ago) -> units used that day
     if bulk:
         used_names = set()
 
         def new_person(gender):
             while True:
-                first = rng.choice(MALE if gender == "Male" else FEMALE)
+                first_name = rng.choice(MALE if gender == "Male" else FEMALE)
                 last = rng.choice(LAST)
-                if (first, last) not in used_names:
-                    used_names.add((first, last))
-                    return f"{first} {last}"
+                if (first_name, last) not in used_names:
+                    used_names.add((first_name, last))
+                    return f"{first_name} {last}"
 
         def new_ic(gender):
             while True:
@@ -307,43 +346,94 @@ def seed(conn, bulk=True):
                 if p not in used_phones:
                     return p
 
-        def make_bg(blood, past_days):
-            gender = rng.choice(["Male", "Female"])
-            name = new_person(gender)
-            ic, dob = new_ic(gender)
-            n = stats["bg"] = stats["bg"] + 1
-            uid = add_user(name, f"{slug(name)}{n}{SAMPLE_DOMAIN}", "donor", new_phone(), None,
-                           "Active", rng.randint(100, 700))
-            did = add_donor(uid, name, ic, blood, dob.isoformat(),
-                            f"{rng.randint(1, 120)} {rng.choice(STREETS)}, {rng.choice(AREAS)}, Penang",
-                            gender, new_phone(),
-                            round(rng.uniform(48, 80) if gender == "Female" else rng.uniform(60, 98), 1),
-                            rng.randint(150, 170) if gender == "Female" else rng.randint(163, 188))
-            for d_ago in past_days:
-                add_donation(did, blood, d_ago)
-            return did
+        pool = defaultdict(list)           # blood -> [[donor_id, last donation days ago]]
 
-        # recent donors: one fresh "Available" unit each, up to the stock target
-        for blood, target in STOCK_TARGET.items():
-            for _ in range(max(target - recent_by_type[blood], 0)):
-                recent = rng.randint(1, 34)
-                older, nxt = [], recent
-                for _ in range(rng.randint(0, 3)):
-                    nxt += rng.randint(90, 140)
-                    older.append(nxt)
-                bulk_donors.append((make_bg(blood, [recent] + older), False))
+        def donor_for(blood, days_ago):
+            """A background donor of this type who may donate today (12 weeks since
+            their last donation); usually a returning donor, sometimes a new one."""
+            ready = [p for p in pool[blood] if p[1] - days_ago >= DONATION_INTERVAL_DAYS]
+            if ready and rng.random() < 0.97:
+                p = rng.choice(ready)
+            else:
+                gender = rng.choice(["Male", "Female"])
+                name = new_person(gender)
+                ic, dob = new_ic(gender)
+                n = stats["bg"] = stats["bg"] + 1
+                uid = add_user(name, f"{slug(name)}{n}{SAMPLE_DOMAIN}", "donor", new_phone(), None,
+                               "Active", days_ago + rng.randint(0, 45))
+                did = add_donor(uid, name, ic, blood, dob.isoformat(),
+                                f"{rng.randint(1, 120)} {rng.choice(STREETS)}, {rng.choice(AREAS)}, Penang",
+                                gender, new_phone(),
+                                round(rng.uniform(48, 80) if gender == "Female" else rng.uniform(60, 98), 1),
+                                rng.randint(150, 170) if gender == "Female" else rng.randint(163, 188))
+                p = [did, days_ago]
+                pool[blood].append(p)
+            p[1] = days_ago
+            return p[0]
 
-        # lapsed donors: eligible again (last donation 85+ days ago), will get bookings
-        types = list(STOCK_TARGET)
-        weights = [4, 4, 3, 2, 2, 1, 1, 1]
-        for _ in range(LAPSED_DONORS):
-            blood = rng.choices(types, weights)[0]
-            nxt = rng.randint(85, 150)
-            days = [nxt]
-            for _ in range(rng.randint(0, 2)):
-                nxt += rng.randint(90, 130)
-                days.append(nxt)
-            bulk_donors.append((make_bg(blood, days), True))
+        # each type's stock level for every day, oldest first
+        levels = {}
+        for blood in STOCK_TARGET:
+            base = BASE_STOCK[blood]
+            phase = rng.uniform(0, 2 * math.pi)
+            dips = [(rng.randint(25, HISTORY_DAYS - 20), rng.randint(6, 16), rng.uniform(0.35, 0.75))
+                    for _ in range(rng.randint(2, 4))]
+            curve = []
+            for back in range(HISTORY_DAYS, -1, -1):
+                v = base * (1 + 0.2 * math.sin(2 * math.pi * back / 70 + phase))
+                for start, length, depth in dips:
+                    if start - length < back <= start:
+                        v *= 1 - depth
+                curve.append(max(0, round(v)))
+            glide_from = curve[-GLIDE_DAYS - 1]          # ease into today's planned stock
+            for j in range(1, GLIDE_DAYS + 1):
+                curve[-GLIDE_DAYS - 1 + j] = round(glide_from + (STOCK_TARGET[blood] - glide_from) * j / GLIDE_DAYS)
+            levels[blood] = curve
+
+        units, shelf = [], defaultdict(list)
+
+        def new_unit(donor_id, blood, d):
+            u = {"donor": donor_id, "blood": blood, "c": d, "status": "Available", "changed": None,
+                 "time": stamp(d, rng.randint(8, 15), rng.choice([0, 15, 30, 45]))}
+            units.append(u)
+            return u
+
+        for i, back in enumerate(range(HISTORY_DAYS, -1, -1)):
+            d = day(back)
+            for blood in STOCK_TARGET:
+                s = shelf[blood]
+                while s and s[0]["c"] + timedelta(days=35) < d:          # past its expiry date
+                    u = s.pop(0)
+                    u["status"] = "Expired"
+                    u["changed"] = (u["c"] + timedelta(days=36)).isoformat() + " 00:00:00"
+                for did, b in featured_days.get(back, []):
+                    if b == blood:
+                        s.append(new_unit(did, blood, d))
+                rate = USE_PER_DAY[blood]
+                use = int(rate) + (1 if rng.random() < rate - int(rate) else 0)
+                use = max(use, len(s) - levels[blood][i])
+                for _ in range(min(use, len(s))):
+                    u = s.pop(0)
+                    u["status"] = "Used"
+                    u["changed"] = stamp(d, rng.randint(16, 18), rng.choice([0, 30]))
+                    used_by_day[(blood, back)].append(u)
+                while len(s) < levels[blood][i]:
+                    s.append(new_unit(donor_for(blood, back), blood, d))
+
+        for u in units:
+            cur = conn.execute(
+                """INSERT INTO donations (donor_id, collection_date, expiry_date, blood_group,
+                                          volume_blood, status, status_changed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (u["donor"], u["time"], (u["c"] + timedelta(days=35)).isoformat(), u["blood"],
+                 rng.choice([350.0, 450.0, 450.0]), u["status"], u["changed"]))
+            u["id"] = cur.lastrowid
+            stats["donations"] += 1
+
+        # lapsed donors: eligible again (last donation 85+ days ago), they get bookings
+        lapsed = [p[0] for blood in pool for p in pool[blood] if p[1] >= 85]
+        rng.shuffle(lapsed)
+        bulk_donors = [(did, True) for did in lapsed[:LAPSED_DONORS]]
 
     # ---- 4. events -------------------------------------------------
     main = conn.execute("SELECT event_id, start_time, end_time FROM events WHERE title = 'Main Donation Centre'").fetchone()
@@ -417,7 +507,7 @@ def seed(conn, bulk=True):
     for prefix, rname, _phone, _d in CLAIMS:
         claims_by_name[rname] += 1
     for name, desc, points, stock, status, needs_phone in REWARDS:
-        stock_left = max(stock - claims_by_name[name], 0) if stock else 0
+        stock_left = max(stock - claims_by_name[name], 0) if stock is not None else None
         cur = conn.execute(
             """INSERT INTO rewards (name, desc, points, stock, status, needs_phone, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -433,21 +523,36 @@ def seed(conn, bulk=True):
         stats["reward_claims"] += 1
 
     # ---- 7. blood requests --------------------------------------
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(blood_requests)")}
+    # Approved requests issue real units: the units the history shows as used
+    # on that day, so the stock levels stay exactly as replayed above.
+    candidates = sorted((k for k, v in used_by_day.items() if v and 1 <= k[1] <= 120),
+                        key=lambda k: (k[1], k[0]))
     statuses = ["Pending"] * 4 + ["Approved"] * 6 + ["Rejected"] * 2
     rng.shuffle(statuses)
-    for i, status in enumerate(statuses):
+    for status in statuses:
         prefix = rng.choice(list(HOSPITALS))
-        blood = rng.choice(list(STOCK_TARGET))
-        values = {"hospital_name": HOSPITALS[prefix], "blood_group": blood,
-                  "units_requested": rng.randint(1, 6), "reason": rng.choice(REQUEST_REASONS),
-                  "status": status,
-                  "request_date": stamp(day(rng.randint(0, 28)), rng.randint(8, 17), rng.randint(0, 59))}
-        if "staff_id" in cols:            # only present on the newer schema
-            values["staff_id"] = staff_ids[prefix]
-        conn.execute(
-            f"INSERT INTO blood_requests ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
-            list(values.values()))
+        issued = []
+        if status == "Approved" and candidates:
+            blood, back = candidates.pop(rng.randrange(len(candidates)))
+            issued = used_by_day[(blood, back)][:rng.randint(1, 4)]
+            units = len(issued)
+            when = stamp(day(back), 15, rng.randint(0, 59))
+        else:
+            if status == "Approved":
+                status = "Rejected"
+            blood = rng.choice(list(STOCK_TARGET))
+            units = rng.randint(1, 6)
+            when = stamp(day(rng.randint(0, 6) if status == "Pending" else rng.randint(1, 120)),
+                         rng.randint(8, 17), rng.randint(0, 59))
+        cur = conn.execute(
+            """INSERT INTO blood_requests (staff_id, hospital_name, blood_group, units_requested,
+                                         reason, status, request_date)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (staff_ids[prefix], HOSPITALS[prefix], blood, units, rng.choice(REQUEST_REASONS),
+             status, when))
+        for u in issued:
+            conn.execute("""UPDATE donations SET status = 'Issued', request_id = ?
+                            WHERE donation_id = ?""", (cur.lastrowid, u["id"]))
         stats["blood_requests"] += 1
 
     # ---- 8. announcements ---------------------------------------
@@ -473,10 +578,18 @@ def seed(conn, bulk=True):
     notify(user_ids["siti.zulaikha"], "Welcome!", "Thanks for registering. Your first appointment is booked.", 3, 0)
     notify(user_ids["kumar.selvam"], "You can donate again", "It has been over 12 weeks since your last donation.", 7, 1)
     notify(user_ids["raj.kumar"], "O- donors needed", "O- is in high demand. Thank you for being a regular donor.", 3, 0)
-    for prefix in ("bloodbank.zainab", "bloodbank.kevin"):
-        notify(staff_ids[prefix], "Low stock alert", "AB+, AB-, B- and O- are at critical levels.", 1, 0)
     for prefix in HOSPITALS:
         notify(staff_ids[prefix], "Request update", "One of your blood requests has been reviewed.", 2, 0)
+
+    # ---- 10. low stock alert history ----------------------------
+    # Replay the stock history with the app's own alert rules, so the Low Stock
+    # Alert report has real alerts and the staff notifications that went with them.
+    for back in range(HISTORY_DAYS - 35, -1, -1):        # skip the first month while stock builds up
+        d = day(back)
+        refresh_stock_alerts(conn, d.isoformat(), stamp(d, 7, 30))
+    conn.execute("UPDATE notifications SET is_read = 1 WHERE title = 'Low Stock Alert' AND date(created_at) < ?",
+                 (day(2).isoformat(),))
+    stats["stock_alerts"] = conn.execute("SELECT COUNT(*) FROM stock_alerts").fetchone()[0]
 
     return stats, user_ids, new_donor_uid
 
@@ -506,7 +619,7 @@ def main():
 
     print(f"\nSample data added to {DB_PATH}")
     for key in ("users", "donors", "donations", "events", "appointments", "rewards",
-                "reward_claims", "blood_requests", "announcements", "notifications"):
+                "reward_claims", "blood_requests", "announcements", "notifications", "stock_alerts"):
         print(f"  {key:<15}{stats[key]}")
     print(f"\nAll sample accounts use the password:  {SAMPLE_PASSWORD}")
     print("  Donor (rich history)   raj.kumar" + SAMPLE_DOMAIN)

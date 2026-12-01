@@ -1,0 +1,162 @@
+{% extends "donor/donor_base.html" %}
+
+{% block content %}
+<style>
+    .rw-phone-field { margin-top: 0.9rem; }
+    .rw-phone-field label { display: block; font-size: 0.8rem; font-weight: 600; margin-bottom: 0.3rem; }
+    .rw-phone-input {
+        width: 100%; padding: 0.6rem 0.8rem; font: inherit; font-size: 0.9rem;
+        border: 1.5px solid var(--rw-border); border-radius: 10px; background: #FFFFFF;
+    }
+    .rw-phone-input:focus-visible { outline: 2px solid var(--rw-accent); outline-offset: 1px; }
+</style>
+
+<div class="rw-page">
+    <div class="rw-wrap">
+        <h1>Rewards</h1>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% for category, message in messages %}
+                <div class="rw-alert rw-alert--{{ category }}" role="status">{{ message }}</div>
+            {% endfor %}
+        {% endwith %}
+
+        <!-- POINTS SUMMARY -->
+        <div class="rw-stats">
+            <div class="rw-stat rw-stat--main">
+                <span class="rw-stat-label">Merit points</span>
+                <strong class="rw-stat-value">{{ points }}</strong>
+                <small>Earn {{ points_per_donation }} points for every successful blood donation.</small>
+            </div>
+            <div class="rw-stat">
+                <span class="rw-stat-label">Total donations</span>
+                <strong class="rw-stat-value">{{ total_donations }}</strong>
+            </div>
+            <div class="rw-stat">
+                <span class="rw-stat-label">Points claimed</span>
+                <strong class="rw-stat-value">{{ points_claimed }}</strong>
+            </div>
+        </div>
+
+        <!-- REWARDS LIST -->
+        <h2 class="rw-heading">Available rewards</h2>
+
+        <div class="rw-grid">
+
+            {% for r in rewards %}
+                {% if r.can_claim %}
+                <!-- Can claim -->
+                <div class="rw-card">
+                    <div class="rw-card-body">
+                        <h3>{{ r.name }}</h3>
+                        {% if r.description %}<p>{{ r.description }}</p>{% endif %}
+                        {% if r.stock is not none and r.stock <= 5 %}
+                            <small class="rw-progress-text">Only {{ r.stock }} left</small>
+                        {% endif %}
+                        {% if r.needs_phone %}
+                        <div class="rw-phone-field">
+                            <label for="phone-{{ r.id }}">TNG phone number</label>
+                            <input type="tel" id="phone-{{ r.id }}" class="rw-phone-input"
+                                   name="phone" form="claim-{{ r.id }}"
+                                   value="{{ phone_prefill }}" placeholder="012-345 6789"
+                                   inputmode="tel" autocomplete="tel" required
+                                   pattern="[0-9+ \-]{9,17}"
+                                   title="Enter your Malaysian mobile number, for example 012-345 6789">
+                            <small class="rw-progress-text">The admin will transfer the money to this TNG eWallet number.</small>
+                        </div>
+                        {% endif %}
+                    </div>
+                    <div class="rw-card-foot">
+                        <span class="rw-cost">{{ r.cost }} pts</span>
+                        <form method="POST" class="rw-claim-form" id="claim-{{ r.id }}"
+                              data-name="{{ r.name }}" data-cost="{{ r.cost }}">
+                            <input type="hidden" name="reward_id" value="{{ r.id }}">
+                            <button type="submit" class="rw-btn">Claim</button>
+                        </form>
+                    </div>
+                </div>
+
+                {% elif r.out_of_stock %}
+                <!-- Out of stock -->
+                <div class="rw-card rw-card--locked">
+                    <div class="rw-card-body">
+                        <h3>{{ r.name }}</h3>
+                        {% if r.description %}<p>{{ r.description }}</p>{% endif %}
+                        <small class="rw-progress-text">Out of stock</small>
+                    </div>
+                    <div class="rw-card-foot">
+                        <span class="rw-cost">{{ r.cost }} pts</span>
+                        <button type="button" class="rw-btn" disabled>Out of stock</button>
+                    </div>
+                </div>
+
+                {% else %}
+                <!-- Not enough points -->
+                <div class="rw-card rw-card--locked">
+                    <div class="rw-card-body">
+                        <h3>{{ r.name }}</h3>
+                        {% if r.description %}<p>{{ r.description }}</p>{% endif %}
+                        <div class="rw-progress" aria-hidden="true">
+                            <div class="rw-progress-bar" style="width: {{ r.percent }}%;"></div>
+                        </div>
+                        <small class="rw-progress-text">{{ r.needed }} more points needed</small>
+                        {% if r.needs_phone %}
+                            <small class="rw-progress-text">You will enter your TNG phone number when you claim.</small>
+                        {% endif %}
+                    </div>
+                    <div class="rw-card-foot">
+                        <span class="rw-cost">{{ r.cost }} pts</span>
+                        <button type="button" class="rw-btn" disabled>Claim</button>
+                    </div>
+                </div>
+                {% endif %}
+            {% else %}
+                <p class="rw-empty">No rewards are available yet. Please check back soon.</p>
+            {% endfor %}
+
+        </div>
+
+        <!-- POINTS HISTORY -->
+        <h2 class="rw-heading">Points history</h2>
+
+        <div class="rw-table-wrap">
+            <table class="rw-table">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Activity</th>
+                        <th class="rw-num">Points</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for h in history %}
+                    <tr>
+                        <td>{{ h.date }}</td>
+                        <td>{{ h.activity }}</td>
+                        <td class="rw-num {{ 'rw-plus' if h.points > 0 else 'rw-minus' }}">{{ '%+d' % h.points }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="3" class="rw-empty">No points activity yet.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+    </div>
+</div>
+
+<script>
+document.querySelectorAll('.rw-claim-form').forEach(function (form) {
+    form.addEventListener('submit', function (e) {
+        var msg = 'Claim "' + form.dataset.name + '" for ' + form.dataset.cost + ' points?';
+        var phone = form.elements['phone'];   // the box that is linked to this form
+        if (phone && phone.value.trim()) {
+            msg += '\n\nThe admin will transfer it to your TNG number: ' + phone.value.trim();
+        }
+        if (!confirm(msg)) {
+            e.preventDefault();
+        }
+    });
+});
+</script>
+{% endblock %}

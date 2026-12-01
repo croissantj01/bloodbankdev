@@ -1,0 +1,61 @@
+{% extends "blood_bank_staff/blood_bank_staff_base.html" %}
+
+{% block title %}View Appointments{% endblock %}
+
+{% block content %}
+
+<div class="staff-page">
+
+    <h1>View Appointments</h1>
+
+    <p class="staff-subtitle">
+        View and monitor blood donation appointments made by registered donors.
+    </p>
+
+    <div class="staff-panel">
+
+        <h2>Donation Appointments</h2>
+
+        <div class="staff-table-wrapper">
+            <table class="staff-table">
+
+                <thead>
+                    <tr>
+                        <th>Appointment ID</th>
+                        <th>Donor Name</th>
+                        <th>Appointment Date</th>
+                        <th>Appointment Time</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    {% for appointment in appointments %}
+                    <tr>
+                        <td>{{ appointment.appointment_id }}</td>
+                        <td>{{ appointment.donor_name }}</td>
+                        <td>{{ appointment.appointment_date }}</td>
+                        <td>{{ appointment.appointment_time }}</td>
+                        <td>
+                            <span class="staff-status staff-status-{{ appointment.status|lower }}">
+                                {{ appointment.status }}
+                            </span>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="5" class="staff-empty">
+                            No appointments available.
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+
+            </table>
+        </div>
+
+    </div>
+
+</div>
+
+{% endblock %}

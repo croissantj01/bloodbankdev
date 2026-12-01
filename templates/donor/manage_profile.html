@@ -1,174 +1,98 @@
 {% extends "donor/donor_base.html" %}
 
-{% block title %}{% if donor %}Manage Profile{% else %}Donor Registration{% endif %}{% endblock %}
-
 {% block content %}
-
-{# `form` (request.form) is passed from the route when validation fails,
-   so exactly what the user typed is shown again #}
-{% set form = form or {} %}
-
-{% if form %}
-    {# validation failed: show exactly what the user typed #}
-    {% set v_name      = form.get('name', '') %}
-    {% set v_ic        = donor.ic if donor else form.get('ic', '') %}
-    {% set v_dob       = form.get('dob', '') %}
-    {% set v_gender    = form.get('gender', '') %}
-    {% set v_blood     = form.get('blood_type', '') %}
-    {% set v_phone     = form.get('phone', '') %}
-    {% set v_emergency = form.get('emergency_contact', '') %}
-    {% set v_address   = form.get('address', '') %}
-{% elif donor %}
-    {# registered donor, normal page load: saved values #}
-    {% set v_name      = donor.full_name %}
-    {% set v_ic        = donor.ic %}
-    {% set v_dob       = donor.dob %}
-    {% set v_gender    = donor.gender %}
-    {% set v_blood     = donor.blood_type %}
-    {% set v_phone     = donor.phone_number %}
-    {% set v_emergency = donor.emergency_contact %}
-    {% set v_address   = donor.address %}
-{% else %}
-    {# unregistered donor, normal page load: empty form #}
-    {% set v_name = '' %}{% set v_ic = '' %}{% set v_dob = '' %}{% set v_gender = '' %}
-    {% set v_blood = '' %}{% set v_phone = '' %}{% set v_emergency = '' %}{% set v_address = '' %}
-{% endif %}
-
 <div class="profile-wrap">
-
     <h1>{% if donor %}Manage profile{% else %}Donor Registration{% endif %}</h1>
-
-    {% if not donor %}
-    <p class="registration-info">
-        Registration must be completed before booking an appointment.
-        The authenticity of your information will be verified during your physical visit.
-    </p>
-    {% endif %}
 
     {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}
-            <div class="profile-alert profile-alert--{{ category }}" role="status">
-                {{ message }}
-            </div>
+            <div class="profile-alert profile-alert--{{ category }}" role="status">{{ message }}</div>
         {% endfor %}
     {% endwith %}
 
     <form method="POST" class="profile-form" novalidate>
 
-        <!-- PERSONAL INFORMATION -->
-
+        <!-- NAME -->
         <div class="profile-field">
             <label for="name">Name</label>
-            <input type="text"
-                   id="name"
-                   name="name"
-                   placeholder="Full name"
-                   value="{{ v_name or '' }}"
-                   {% if not donor %}autocomplete="off" readonly onfocus="this.removeAttribute('readonly');"{% endif %}
-                   required>
+            <input type="text" id="name" name="name" placeholder="Full name"
+                   value="{{ donor.full_name if donor else (user.full_name if user else '') }}" required>
         </div>
 
-        <!-- IC number: editable first time, greyed out / readonly once registered -->
+        <!-- IC NUMBER (Editable first time, Greyed out/Readonly afterwards) -->
         <div class="profile-field">
             <label for="ic">IC number</label>
-            <input type="text"
-                   id="ic"
-                   name="ic"
-                   placeholder="e.g. 010203-10-1234"
-                   value="{{ v_ic or '' }}"
+            <input type="text" id="ic" name="ic" placeholder="e.g. 010203-10-1234"
+                   value="{{ donor.ic if donor else '' }}"
                    {% if donor %}readonly style="background-color: #e9ecef; cursor: not-allowed;"{% endif %}
                    required>
         </div>
 
         <div class="profile-row">
-
+            <!-- DATE OF BIRTH -->
             <div class="profile-field">
                 <label for="dob">Date of birth</label>
-                <input type="date"
-                       id="dob"
-                       name="dob"
-                       value="{{ v_dob or '' }}"
-                       required>
+                <input type="date" id="dob" name="dob"
+                       value="{{ donor.dob if donor else '' }}" required>
             </div>
 
+            <!-- GENDER -->
             <div class="profile-field">
                 <label for="gender">Gender</label>
                 <select id="gender" name="gender" required>
                     <option value="">Select gender</option>
-                    <option value="Male"   {% if v_gender == 'Male' %}selected{% endif %}>Male</option>
-                    <option value="Female" {% if v_gender == 'Female' %}selected{% endif %}>Female</option>
+                    <option value="Male" {% if donor and donor.gender == 'Male' %}selected{% endif %}>Male</option>
+                    <option value="Female" {% if donor and donor.gender == 'Female' %}selected{% endif %}>Female</option>
                 </select>
             </div>
-
         </div>
 
+        <!-- BLOOD TYPE -->
         <div class="profile-field">
             <label for="blood_type">Blood type</label>
-
             <select id="blood_type" name="blood_type" required>
                 <option value="">Select blood type</option>
-                {% for bt in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Unknown'] %}
-                    <option value="{{ bt }}" {% if v_blood == bt %}selected{% endif %}>{{ bt }}</option>
-                {% endfor %}
+                {% set bt = donor.blood_type if donor else '' %}
+                <option value="A+" {% if bt == 'A+' %}selected{% endif %}>A+</option>
+                <option value="A-" {% if bt == 'A-' %}selected{% endif %}>A-</option>
+                <option value="B+" {% if bt == 'B+' %}selected{% endif %}>B+</option>
+                <option value="B-" {% if bt == 'B-' %}selected{% endif %}>B-</option>
+                <option value="AB+" {% if bt == 'AB+' %}selected{% endif %}>AB+</option>
+                <option value="AB-" {% if bt == 'AB-' %}selected{% endif %}>AB-</option>
+                <option value="O+" {% if bt == 'O+' %}selected{% endif %}>O+</option>
+                <option value="O-" {% if bt == 'O-' %}selected{% endif %}>O-</option>
+                <option value="Unknown" {% if bt == 'Unknown' or not bt %}selected{% endif %}>Unknown</option>
             </select>
-
             <small id="blood-note" class="profile-note">
-                {% if donor %}
-                    Recorded by blood bank staff after testing or select unknown if unsure.
-                {% else %}
-                    If you do not know your blood type, select "Unknown".
-                {% endif %}
+                Recorded by blood bank staff after testing or select unknown if unsure.
             </small>
         </div>
 
+        <!-- EDITABLE FIELDS -->
 
-        <!-- CONTACT INFORMATION -->
-
-        <div class="profile-row">
-
-            <div class="profile-field">
-                <label for="phone">Phone number</label>
-                <input type="tel"
-                       id="phone"
-                       name="phone"
-                       placeholder="e.g. 012-3456789"
-                       value="{{ v_phone or '' }}"
-                       autocomplete="tel"
-                       required>
-            </div>
-
-            <div class="profile-field">
-                <label for="emergency_contact">Emergency contact</label>
-                <input type="tel"
-                       id="emergency_contact"
-                       name="emergency_contact"
-                       placeholder="Emergency contact phone number"
-                       value="{{ v_emergency or '' }}"
-                       required>
-            </div>
-
+        <div class="profile-field">
+            <label for="phone">Phone number</label>
+            <input type="tel" id="phone" name="phone" placeholder="e.g. 0123456789"
+                   value="{{ donor.phone_number if donor else (user.phone_number if user else '') }}" autocomplete="tel" required>
         </div>
 
         <div class="profile-field">
             <label for="address">Home address</label>
-            <textarea id="address"
-                      name="address"
-                      placeholder="Full address"
-                      rows="3"
-                      required>{{ v_address or '' }}</textarea>
+            <textarea id="address" name="address" placeholder="Full address"
+                      rows="3" required>{{ donor.address if donor else '' }}</textarea>
         </div>
 
+        <div class="profile-field">
+            <label for="emergency_contact">Emergency contact</label>
+            <input type="text" id="emergency_contact" name="emergency_contact"
+                   placeholder="Emergency contact phone number"
+                   value="{{ donor.emergency_contact if donor else '' }}" required>
+        </div>
 
-        <!-- SUBMIT BUTTON (bottom right) -->
-
-        <div class="profile-actions" style="display:flex; justify-content:flex-end;">
-            <button type="submit" class="profile-btn-save">
-                {% if donor %}Save changes{% else %}Register{% endif %}
-            </button>
+        <div class="profile-actions">
+            <button type="submit" class="profile-btn-save">{% if donor %}Save changes{% else %}Register profile{% endif %}</button>
         </div>
 
     </form>
-
 </div>
-
 {% endblock %}

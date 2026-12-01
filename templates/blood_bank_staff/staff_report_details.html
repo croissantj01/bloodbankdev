@@ -10,10 +10,10 @@
 <!-- Date Filter -->
 <form method="GET" class="report-filter">
     <label for="from_date">From</label>
-    <input type="date" id="from_date" name="from_date" value="{{ from_date or '' }}">
+    <input type="date" id="from_date" name="from_date" value="{{ from_date or '' }}" max="{{ today }}">
 
     <label for="to_date">To</label>
-    <input type="date" id="to_date" name="to_date" value="{{ to_date or '' }}">
+    <input type="date" id="to_date" name="to_date" value="{{ to_date or '' }}" max="{{ today }}">
 
     <button type="submit" class="export-btn">
         <i class="fas fa-filter"></i> Apply
@@ -76,7 +76,7 @@
     </div>
     <div class="report-card">
         <h4>Lowest Stock Type</h4>
-        <div class="report-value">{{ most_low_type }}</div>
+        <div class="report-value">{{ lowest_stock_type }}</div>
     </div>
 </div>
 
@@ -196,10 +196,45 @@
 
 </div><!-- /report-grid -->
 
+<script>
+// Date filter: no future dates, and "To" cannot be earlier than "From"
+(function () {
+    const from = document.getElementById('from_date');
+    const to = document.getElementById('to_date');
+    if (!from || !to) return;
+    function sync() {
+        to.min = from.value || '';
+        from.max = to.value || to.max;
+    }
+    from.addEventListener('change', sync);
+    to.addEventListener('change', sync);
+    sync();
+})();
+</script>
+
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
 <script>
 const smallFont = { font: { size: 10 } };
+
+// Say so when a chart has nothing to show, instead of leaving it blank
+Chart.register({
+    id: 'noData',
+    afterDraw(chart, args, options) {
+        const values = chart.data.datasets.flatMap(d => d.data);
+        if (values.some(v => Number(v) > 0)) return;
+        const area = chart.chartArea || { left: 0, top: 0, right: chart.width, bottom: chart.height };
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#6c757d';
+        ctx.font = '13px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText((options && options.text) || 'No data for this period',
+                     (area.left + area.right) / 2, (area.top + area.bottom) / 2);
+        ctx.restore();
+    }
+});
 
 {% if report_type == 'blood_stock' %}
 // Blood Stock (Bar)
@@ -219,7 +254,7 @@ new Chart(document.getElementById('stockChart'), {
         responsive: true,
         maintainAspectRatio: true,
         aspectRatio: 2,
-        plugins: { legend: { display: false } },
+        plugins: { legend: { display: false }, noData: { text: 'No units in stock' } },
         scales: {
             y: { beginAtZero: true, ticks: smallFont },
             x: { ticks: smallFont }
@@ -244,7 +279,7 @@ new Chart(document.getElementById('alertChart'), {
         responsive: true,
         maintainAspectRatio: true,
         aspectRatio: 2,
-        plugins: { legend: { display: false } },
+        plugins: { legend: { display: false }, noData: { text: 'No low stock alerts in this period' } },
         scales: {
             y: { beginAtZero: true, ticks: { ...smallFont, precision: 0 } },
             x: { ticks: smallFont }

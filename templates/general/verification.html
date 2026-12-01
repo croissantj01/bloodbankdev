@@ -57,4 +57,10 @@
     });
 </script>
 
+{% if error_popup %}
+<script>
+    alert({{ error_popup|tojson }});
+</script>
+{% endif %}
+
 {% endblock %}

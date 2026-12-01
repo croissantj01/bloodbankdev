@@ -29,7 +29,7 @@
 
 {% if error_popup %}
 <script>
-    alert("{{ error_popup }}");
+    alert({{ error_popup|tojson }});
 </script>
 {% endif %}
 

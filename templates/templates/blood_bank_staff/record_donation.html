@@ -1,0 +1,166 @@
+{% extends "blood_bank_staff/blood_bank_staff_base.html" %}
+{% block title %}Record Donation{% endblock %}
+{% block content %}
+
+<div class="content-page" style="min-height: 100vh; padding: 40px 20px;">
+    <div class="container" style="max-width: 850px;">
+
+        <!-- Main Card Container -->
+        <div class="card border-0 shadow-sm p-5" style="border-radius: 24px; background: #ffffff;">
+
+            <!-- Header Section -->
+            <div class="mb-4 pb-3 border-bottom">
+                <h2 class="fw-bold mb-1" style="font-size: 24px; color: #0f172a;">Record Blood Donation</h2>
+                <p class="text-muted small m-0">Verify donor credentials and log donation units securely into the system.</p>
+            </div>
+
+            <form method="POST" action="{{ url_for('record_donation') }}">
+                <!-- Hidden field for donor_id -->
+                <input type="hidden" name="donor_id" id="donorIdInput">
+
+                <!-- Section: Donor Verification -->
+                <div class="mb-4">
+                    <label class="form-label fw-semibold text-secondary small text-uppercase tracking-wider mb-2">Donor Verification</label>
+
+                    <div class="d-flex align-items-center gap-2">
+                        <div class="d-flex align-items-center bg-light px-3 flex-grow-1" style="border-radius: 12px; height: 45px;">
+                            <i class="fa-solid fa-id-card text-muted me-2" style="font-size: 16px;"></i>
+                            <input type="text" id="icInput" name="ic" class="form-control bg-transparent border-0 p-0 shadow-none" placeholder="Enter Donor IC Number..." required style="font-size: 14px;">
+                        </div>
+                        <button type="button" id="verifyIcBtn" class="btn btn-danger px-4 py-0 shadow-sm" style="border-radius: 12px; font-weight: 600; font-size: 14px; background-color: #C2281D; border: none; height: 45px; white-space: nowrap;">
+                            <i class="fa-solid fa-magnifying-glass me-1"></i> Verify IC
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Section: Donor Details -->
+                <div class="mb-4">
+                    <label class="form-label fw-semibold text-secondary small text-uppercase tracking-wider mb-2">Donor Details</label>
+
+                    <div class="row g-3">
+                        <!-- Donor Name -->
+                        <div class="col-md-6">
+                            <label for="donorNameInput" class="form-label text-muted small mb-1">Full Name</label>
+                            <input type="text" id="donorNameInput" class="form-control bg-light border-0 py-2.5 px-3" placeholder="Auto-populated name" readonly style="font-size: 14px; border-radius: 12px; cursor: not-allowed; height: 45px;">
+                        </div>
+
+                        <!-- Blood Type -->
+                        <div class="col-md-6">
+                            <label for="bloodTypeSelect" class="form-label text-muted small mb-1">Blood Type</label>
+                            <select id="bloodTypeSelect" name="blood_group" class="form-select bg-light border-0 py-2.5 px-3" required style="font-size: 14px; border-radius: 12px; height: 45px;">
+                                <option value="">Select blood type</option>
+                                <option value="A+">A+</option>
+                                <option value="A-">A-</option>
+                                <option value="B+">B+</option>
+                                <option value="B-">B-</option>
+                                <option value="AB+">AB+</option>
+                                <option value="AB-">AB-</option>
+                                <option value="O+">O+</option>
+                                <option value="O-">O-</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Section: Donation Metrics -->
+                <div class="mb-4">
+                    <label class="form-label fw-semibold text-secondary small text-uppercase tracking-wider mb-2">Donation Metrics</label>
+
+                    <div class="row g-3">
+                        <!-- Volume -->
+                        <div class="col-md-6">
+                            <label for="volume_blood" class="form-label text-muted small mb-1">Volume (ml)</label>
+                            <input type="number" id="volume_blood" name="volume_blood" class="form-control bg-light border-0 py-2.5 px-3" placeholder="e.g. 450" required style="font-size: 14px; border-radius: 12px; height: 45px;">
+                        </div>
+
+                        <!-- Expiry Date -->
+                        <div class="col-md-6">
+                            <label for="expiry_date" class="form-label text-muted small mb-1">Expiry Date</label>
+                            <input type="date" id="expiry_date" name="expiry_date" class="form-control bg-light border-0 py-2.5 px-3" required style="font-size: 14px; border-radius: 12px; height: 45px;">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Action Button -->
+                <div class="pt-3 border-top d-flex justify-content-end">
+                    <button type="submit" name="action" value="record" id="recordSubmitBtn" class="btn btn-success px-5 py-2.5 shadow-sm" disabled style="border-radius: 12px; font-weight: 600; font-size: 14px;">
+                        <i class="fa-solid fa-check me-1"></i> Record Donation
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const icInput          = document.getElementById('icInput');
+    const verifyBtn        = document.getElementById('verifyIcBtn');
+    const donorNameInput   = document.getElementById('donorNameInput');
+    const bloodTypeSelect  = document.getElementById('bloodTypeSelect');
+    const donorIdInput     = document.getElementById('donorIdInput');
+    const recordSubmitBtn  = document.getElementById('recordSubmitBtn');
+
+    function checkDonorByIC() {
+        const icValue = icInput.value.trim();
+
+        if (!icValue) {
+            alert('Please enter an IC number.');
+            return;
+        }
+
+        fetch(`/get_donor_by_ic?ic=${encodeURIComponent(icValue)}`)
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    donorNameInput.value = data.full_name;
+                    donorIdInput.value   = data.donor_id;
+
+                    if (data.blood_type) {
+                        bloodTypeSelect.value = data.blood_type;
+                    }
+
+                    recordSubmitBtn.disabled = false;
+                } else {
+                    alert('No registered donor found with this IC number.');
+                    donorNameInput.value  = '';
+                    donorIdInput.value    = '';
+                    bloodTypeSelect.value = '';
+                    recordSubmitBtn.disabled = true;
+                }
+            })
+            .catch(error => {
+                console.error('Error fetching donor details:', error);
+            });
+    }
+
+    if (verifyBtn) {
+        verifyBtn.addEventListener('click', checkDonorByIC);
+    }
+});
+</script>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+        <div class="bottom-toast-container" id="toast-container">
+            {% for category, message in messages %}
+                <div class="toast-message {{ category }}">
+                    {{ message }}
+                </div>
+            {% endfor %}
+        </div>
+
+        <script>
+            setTimeout(function() {
+                const toastContainer = document.getElementById('toast-container');
+                if (toastContainer) {
+                    toastContainer.style.transition = 'opacity 0.5s ease';
+                    toastContainer.style.opacity = '0';
+                    setTimeout(() => toastContainer.remove(), 500);
+                }
+            }, 5000);
+        </script>
+    {% endif %}
+{% endwith %}
+
+{% endblock %}

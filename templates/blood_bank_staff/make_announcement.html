@@ -44,7 +44,7 @@
 
                 <div class="staff-form-group">
                     <label for="title">Announcement Title</label>
-                    <input type="text" id="title" name="title"
+                    <input type="text" id="title" name="title" minlength="3" maxlength="120"
                            placeholder="Enter announcement title" required>
                 </div>
 
@@ -62,7 +62,7 @@
 
                 <div class="staff-form-group">
                     <label for="message">Announcement Message</label>
-                    <textarea id="message" name="message" rows="6"
+                    <textarea id="message" name="message" rows="6" minlength="10" maxlength="2000"
                               placeholder="Write your announcement here..."
                               required></textarea>
                 </div>

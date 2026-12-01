@@ -111,6 +111,8 @@ def _add_missing_columns():
             "must_change_password": "INTEGER NOT NULL DEFAULT 0",
         },
         "blood_requests": {"reason": "TEXT"},
+        # when a unit left stock (issued, used or expired) and which request it went to
+        "donations": {"status_changed_at": "TEXT", "request_id": "INTEGER"},
     }
     conn = sqlite3.connect(DB_PATH)
     try:
@@ -215,6 +217,8 @@ def init_db():
             blood_group TEXT NOT NULL,
             volume_blood FLOAT NOT NULL,
             status TEXT NOT NULL,
+            status_changed_at TEXT,
+            request_id INTEGER,
 
             FOREIGN KEY (donor_id)
                 REFERENCES donors(donor_id)
@@ -274,7 +278,7 @@ def init_db():
             name TEXT NOT NULL,
             desc TEXT,
             points INTEGER NOT NULL,
-            stock INTEGER NOT NULL,
+            stock INTEGER,
             status TEXT DEFAULT 'Active',
             needs_phone INTEGER DEFAULT 0,
             created_at TEXT
@@ -307,6 +311,32 @@ def init_db():
             )
         ''')
 
+    # One row each time a blood type drops to Low or Critical
+    conn.execute('''
+            CREATE TABLE IF NOT EXISTS stock_alerts (
+                alert_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                blood_group TEXT NOT NULL,
+                level TEXT NOT NULL,
+                units INTEGER NOT NULL,
+                staff_notified INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            )
+        ''')
+
+    # Announcements a donor chose to hide from their own feed
+    conn.execute('''
+            CREATE TABLE IF NOT EXISTS hidden_announcements (
+                user_id INTEGER NOT NULL,
+                announcement_id INTEGER NOT NULL,
+                hidden_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, announcement_id),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY (announcement_id)
+                    REFERENCES announcements(announcement_id) ON DELETE CASCADE
+            )
+        ''')
+
     today_str = date.today().isoformat()
     conn.execute('''
             INSERT INTO events (event_id, title, event_date, start_time, end_time, place, address, notes)
@@ -330,6 +360,86 @@ def init_db():
     print("Database ready:", DB_PATH)
 
 
+# ---------------------------------------------------------------
+# Blood stock (shared by the app and the sample data)
+# ---------------------------------------------------------------
+BLOOD_TYPES = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]
+MIN_THRESHOLD = 20              # units per blood type
+DONATION_INTERVAL_DAYS = 84     # 12 weeks between whole-blood donations
+
+
+def stock_level(units):
+    """Critical at half the minimum or less, Low below the minimum."""
+    if units <= MIN_THRESHOLD * 0.5:
+        return 'Critical'
+    if units < MIN_THRESHOLD:
+        return 'Low'
+    return 'Sufficient'
+
+
+def stock_as_of(conn, day):
+    """{blood_group: units} on the shelf at the end of `day` (YYYY-MM-DD).
+    A unit counts when it had been collected by then, had not expired, and had
+    not yet left stock (issued to a hospital, used or expired)."""
+    rows = conn.execute("""
+        SELECT blood_group, COUNT(*) AS units FROM donations
+        WHERE date(collection_date) <= date(:day)
+          AND date(expiry_date) >= date(:day)
+          AND (status = 'Available'
+               OR date(COALESCE(status_changed_at,
+                                CASE WHEN status = 'Expired'
+                                     THEN date(expiry_date, '+1 day') END)) > date(:day))
+        GROUP BY blood_group""", {"day": day}).fetchall()
+    return {r["blood_group"]: r["units"] for r in rows}
+
+
+def refresh_stock_alerts(conn, day, now):
+    """Bring stock alerts up to date for `day` (the caller commits):
+    units past their expiry date are marked Expired; a blood type that drops to
+    Low, or from Low to Critical, raises an alert and notifies every active
+    blood bank staff member; an alert closes once that type is Sufficient again.
+    Returns the new alerts as (blood_group, level, units)."""
+    conn.execute("""
+        UPDATE donations
+           SET status = 'Expired',
+               status_changed_at = date(expiry_date, '+1 day') || ' 00:00:00'
+         WHERE status = 'Available' AND date(expiry_date) < date(?)""", (day,))
+
+    stock = stock_as_of(conn, day)
+    staff = [r["id"] for r in conn.execute(
+        "SELECT id FROM users WHERE role = 'blood_bank_staff' "
+        "AND COALESCE(status, 'Active') != 'Inactive'")]
+    new_alerts = []
+    for blood in BLOOD_TYPES:
+        units = stock.get(blood, 0)
+        level = stock_level(units)
+        open_alert = conn.execute(
+            "SELECT alert_id, level FROM stock_alerts WHERE blood_group = ? AND resolved_at IS NULL "
+            "ORDER BY alert_id DESC LIMIT 1", (blood,)).fetchone()
+
+        if level == 'Sufficient':
+            if open_alert:
+                conn.execute("UPDATE stock_alerts SET resolved_at = ? WHERE alert_id = ?",
+                             (now, open_alert["alert_id"]))
+            continue
+        if open_alert and not (open_alert["level"] == 'Low' and level == 'Critical'):
+            continue                                    # already alerted for this drop
+        if open_alert:                                  # Low got worse: replace with Critical
+            conn.execute("UPDATE stock_alerts SET resolved_at = ? WHERE alert_id = ?",
+                         (now, open_alert["alert_id"]))
+
+        conn.execute("""INSERT INTO stock_alerts (blood_group, level, units, staff_notified, created_at)
+                        VALUES (?, ?, ?, ?, ?)""", (blood, level, units, len(staff), now))
+        for uid in staff:
+            conn.execute("""INSERT INTO notifications (user_id, title, message, created_at)
+                            VALUES (?, ?, ?, ?)""",
+                         (uid, "Low Stock Alert",
+                          f"{blood} stock is {level.lower()}: {units} unit(s) left "
+                          f"(minimum {MIN_THRESHOLD}).", now))
+        new_alerts.append((blood, level, units))
+    return new_alerts
+
+
 def get_user_by_email(email):
     email = (email or "").strip().lower()
     conn = get_db_connection()
@@ -349,6 +459,40 @@ def _upgrade_rewards_table(conn):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
             print(f"Added missing column: {table}.{column}")
     conn.commit()
+
+    # Older databases created rewards.stock as NOT NULL, which made
+    # "unlimited stock" (a blank stock box) impossible to save.
+    stock_col = next((r for r in conn.execute("PRAGMA table_info(rewards)").fetchall()
+                      if r["name"] == "stock"), None)
+    if stock_col is not None and stock_col["notnull"]:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.execute("BEGIN")
+            conn.execute('''
+                CREATE TABLE rewards_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    desc TEXT,
+                    points INTEGER NOT NULL,
+                    stock INTEGER,
+                    status TEXT DEFAULT 'Active',
+                    needs_phone INTEGER DEFAULT 0,
+                    created_at TEXT
+                )
+            ''')
+            conn.execute('''
+                INSERT INTO rewards_new (id, name, desc, points, stock, status, needs_phone, created_at)
+                SELECT id, name, desc, points, stock, status, needs_phone, created_at FROM rewards
+            ''')
+            conn.execute("DROP TABLE rewards")
+            conn.execute("ALTER TABLE rewards_new RENAME TO rewards")
+            conn.commit()
+            print("Upgraded rewards table: stock can now be blank (unlimited).")
+        except sqlite3.Error:
+            conn.rollback()
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
 
 
 # ---------------------------------------------------------------
@@ -502,7 +646,7 @@ def get_donor_by_email(email):
     conn = get_db_connection()
     try:
         row = conn.execute(
-            """SELECT d.donor_id
+            """SELECT d.donor_id, d.user_id, d.donor_name, d.blood_type
                  FROM donors d JOIN users u ON d.user_id = u.id
                 WHERE u.email = ?""", (email,)).fetchone()
         return dict(row) if row else None
@@ -536,23 +680,21 @@ def get_bookable_events(donor_id=None):
             slots = []
 
             for s in base_slots:
+                # For regular events today, filter out past times. Main centre allows all future/today times.
                 if not is_main and ev_date == now.date() and s <= now.strftime("%H:%M"):
                     continue
 
+                # For main centre, check availability based on today as a default preview or let the modal handle date selection
                 check_date = today if is_main else e["event_date"]
                 left = SLOT_CAPACITY - taken.get((e["event_id"], check_date, s), 0)
                 slots.append({"time": s, "label": _time_label(s), "available": max(left, 0)})
-
-            # optional: hide a regular event that is today but has no times left
-            if not is_main and not slots:
-                continue
 
             result.append({
                 "id": e["event_id"],
                 "name": e["title"],
                 "location": e["place"],
                 "address": e["address"],
-                "event_date": today if is_main else e["event_date"],   # <-- changed
+                "event_date": e["event_date"],
                 "start_time": _time_label(e["start_time"]),
                 "end_time": _time_label(e["end_time"]),
                 "description": e["notes"] or "",
@@ -780,6 +922,34 @@ def create_appointment(donor_id, event_id, appointment_date, appt_time, notes=""
 
         if appt_dt < now.date():
             return False, "You cannot book an appointment for a past date."
+
+        is_main = ev["title"] == 'Main Donation Centre'
+        if not is_main and appointment_date != ev["event_date"]:
+            return False, "Please book on the day of the event."
+        if is_main and (appt_dt - now.date()).days > 90:
+            return False, "Appointments can be booked up to 90 days ahead."
+
+        # Only one upcoming appointment at a time
+        upcoming = conn.execute(
+            """SELECT appointment_date FROM appointments
+                WHERE donor_id = ? AND status = 'Booked' AND appointment_date >= ?
+                ORDER BY appointment_date LIMIT 1""",
+            (donor_id, now.date().isoformat())).fetchone()
+        if upcoming:
+            return False, ("You already have an appointment on %s. Cancel it first to book a "
+                           "different one." % datetime.strptime(upcoming["appointment_date"],
+                                                                  "%Y-%m-%d").strftime("%d %b %Y"))
+
+        # Whole-blood donors need 12 weeks between donations
+        last = conn.execute(
+            "SELECT MAX(date(collection_date)) FROM donations WHERE donor_id = ?",
+            (donor_id,)).fetchone()[0]
+        if last:
+            next_ok = datetime.strptime(last, "%Y-%m-%d").date() + timedelta(days=DONATION_INTERVAL_DAYS)
+            if appt_dt < next_ok:
+                return False, ("Your last donation was on %s. You can donate again from %s."
+                               % (datetime.strptime(last, "%Y-%m-%d").strftime("%d %b %Y"),
+                                  next_ok.strftime("%d %b %Y")))
 
         if appt_time not in _make_slots(ev["start_time"], ev["end_time"]):
             return False, "Please choose one of the available times."
