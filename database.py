@@ -536,21 +536,23 @@ def get_bookable_events(donor_id=None):
             slots = []
 
             for s in base_slots:
-                # For regular events today, filter out past times. Main centre allows all future/today times.
                 if not is_main and ev_date == now.date() and s <= now.strftime("%H:%M"):
                     continue
 
-                # For main centre, check availability based on today as a default preview or let the modal handle date selection
                 check_date = today if is_main else e["event_date"]
                 left = SLOT_CAPACITY - taken.get((e["event_id"], check_date, s), 0)
                 slots.append({"time": s, "label": _time_label(s), "available": max(left, 0)})
+
+            # optional: hide a regular event that is today but has no times left
+            if not is_main and not slots:
+                continue
 
             result.append({
                 "id": e["event_id"],
                 "name": e["title"],
                 "location": e["place"],
                 "address": e["address"],
-                "event_date": e["event_date"],
+                "event_date": today if is_main else e["event_date"],   # <-- changed
                 "start_time": _time_label(e["start_time"]),
                 "end_time": _time_label(e["end_time"]),
                 "description": e["notes"] or "",

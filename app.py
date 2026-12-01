@@ -1562,24 +1562,24 @@ def manage_profile():
     if 'user_email' not in session:
         return redirect(url_for('login', next='manage_profile'))
 
-    user_email = session.get('user_email')
     conn = get_db_connection()
 
-    user = conn.execute("SELECT id FROM users WHERE email = ?", (user_email,)).fetchone()
+    user = conn.execute(
+        "SELECT id FROM users WHERE email = ?", (session['user_email'],)
+    ).fetchone()
     if not user:
         conn.close()
         return redirect(url_for('login'))
 
     user_id = user['id']
 
+    # None if the user hasn't registered as a donor yet
     donor = conn.execute('''
         SELECT d.*, u.full_name, u.phone_number
         FROM donors d
         JOIN users u ON d.user_id = u.id
         WHERE d.user_id = ?
     ''', (user_id,)).fetchone()
-
-    user_info = conn.execute("SELECT full_name, phone_number FROM users WHERE id = ?", (user_id,)).fetchone()
 
     if request.method == 'POST':
         # IC is only required (and only editable) when the donor isn't registered yet
@@ -1589,55 +1589,51 @@ def manage_profile():
             conn.close()
             for e in errors:
                 flash(e, "error")
-            # re-show what the user typed instead of the saved values
-            donor_view = dict(donor) if donor else None
-            if donor_view:
-                donor_view.update({
-                    'dob': data['dob'], 'gender': data['gender'],
-                    'blood_type': data['blood_type'],
-                    'address': data['address'],
-                    'emergency_contact': data['emergency_contact'],
-                    'full_name': data['name'], 'phone_number': data['phone'],
-                })
-            user_view = {'full_name': data['name'], 'phone_number': data['phone']}
-            return render_template("donor/manage_profile.html", donor=donor_view, user=user_view)
+            # show exactly what the user typed
+            return render_template("donor/manage_profile.html",
+                                   donor=donor, form=request.form)
 
         name, dob, gender = data['name'], data['dob'], data['gender']
         blood_type, phone = data['blood_type'], data['phone']
         emergency_contact, address = data['emergency_contact'], data['address']
 
         if donor:
+            # existing donor: update profile (IC is never changed)
             conn.execute('''
                 UPDATE donors
                 SET blood_type = ?, dob = ?, address = ?, gender = ?, emergency_contact = ?
                 WHERE user_id = ?
             ''', (blood_type, dob, address, gender, emergency_contact, user_id))
-            flash("Profile updated successfully!", "success")
+            success_msg = "Profile updated successfully!"
         else:
-            ic = data['ic']
+            # first time: complete registration
             try:
                 conn.execute('''
-                    INSERT INTO donors (user_id, donor_name, ic, blood_type, dob, address, gender, emergency_contact, weight, height)
+                    INSERT INTO donors (user_id, donor_name, ic, blood_type, dob,
+                                        address, gender, emergency_contact, weight, height)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0.0, 0.0)
-                ''', (user_id, name, ic, blood_type, dob, address, gender, emergency_contact))
-                flash("Registration completed successfully!", "success")
+                ''', (user_id, name, data['ic'], blood_type, dob,
+                      address, gender, emergency_contact))
             except sqlite3.IntegrityError:
-                flash("This IC number is already registered to another account.", "error")
                 conn.close()
-                return redirect(url_for('manage_profile'))
+                flash("This IC number is already registered to another account.", "error")
+                return render_template("donor/manage_profile.html",
+                                       donor=None, form=request.form)
+            success_msg = "Registration completed successfully!"
 
-        conn.execute('''
-            UPDATE users SET full_name = ?, phone_number = ? WHERE id = ?
-        ''', (name, phone, user_id))
-
+        conn.execute(
+            "UPDATE users SET full_name = ?, phone_number = ? WHERE id = ?",
+            (name, phone, user_id)
+        )
         conn.commit()
         conn.close()
+
+        session['user_name'] = name
+        flash(success_msg, "success")
         return redirect(url_for('manage_profile'))
 
     conn.close()
-    return render_template("donor/manage_profile.html", donor=donor, user=user_info)
-
-
+    return render_template("donor/manage_profile.html", donor=donor)
 
 @app.route("/admin_dashboard")
 def admin_dashboard():
@@ -2267,6 +2263,7 @@ def _logged_in_donor():
     return donor, None
 
 
+@app.route('/make_appointment', methods=['GET'])
 @app.route('/make_appointment', methods=['GET'])
 def make_appointment():
     donor, response = _logged_in_donor()

@@ -47,11 +47,6 @@
 
                             <div class="d-flex align-items-center gap-2">
                                 <span class="card-header-date">{{ (item.created_at or '')[:10] }}</span>
-                                <form action="{{ url_for('delete_announcement', announcement_id=item.announcement_id) }}" method="POST" class="d-inline delete-form">
-                                    <button type="button" class="btn text-danger p-0 border-0 bg-transparent trigger-delete" title="Hide Announcement">
-                                        <i class="fa-regular fa-trash-can"></i>
-                                    </button>
-                                </form>
                             </div>
                         </div>
 
@@ -114,21 +109,6 @@
     </div>
 </div>
 
-<div class="mu-modal" id="confirmModal" hidden>
-    <div class="mu-modal-backdrop" data-close></div>
-
-    <div class="mu-modal-dialog mu-modal-sm" role="alertdialog" aria-modal="true">
-        <div class="mu-confirm-icon"><i class="fas fa-triangle-exclamation"></i></div>
-        <h3 id="confirmTitle">Delete announcement?</h3>
-        <p id="confirmText" class="mu-confirm-text">This will be permanently deleted!</p>
-
-        <div class="mu-modal-foot center">
-            <button type="button" class="mu-btn-ghost" data-close>Cancel</button>
-            <button type="button" class="export-btn btn-danger" id="confirmOk" style="background-color: #C2281D;">Delete</button>
-        </div>
-    </div>
-</div>
-
 <script>
 (function () {
     const searchInput    = document.getElementById('searchInput');
@@ -137,18 +117,6 @@
     const toDateFilter   = document.getElementById('toDate');
     const cards          = document.querySelectorAll('.announcement-item');
     const emptySearch    = document.getElementById('emptySearchState');
-
-    const confirmModal   = document.getElementById('confirmModal');
-    let targetForm       = null;
-
-    function openModal(el)  { el.hidden = false; document.body.classList.add('mu-no-scroll'); }
-    function closeModal(el) { el.hidden = true;  document.body.classList.remove('mu-no-scroll'); }
-
-    document.querySelectorAll('.mu-modal').forEach(modal => {
-        modal.addEventListener('click', e => {
-            if (e.target.closest('[data-close]')) closeModal(modal);
-        });
-    });
 
     function applyFilters() {
         const q        = searchInput.value.trim().toLowerCase();
@@ -182,21 +150,6 @@
     if (categoryFilter) categoryFilter.addEventListener('change', applyFilters);
     if (fromDateFilter) fromDateFilter.addEventListener('change', applyFilters);
     if (toDateFilter) toDateFilter.addEventListener('change', applyFilters);
-
-    document.querySelectorAll('.trigger-delete').forEach(btn => {
-        btn.addEventListener('click', e => {
-            e.preventDefault();
-            targetForm = btn.closest('form');
-            openModal(confirmModal);
-        });
-    });
-
-    document.getElementById('confirmOk').addEventListener('click', () => {
-        closeModal(confirmModal);
-        if (targetForm) {
-            targetForm.submit();
-        }
-    });
 })();
 </script>
 
